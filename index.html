@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>火柴人决斗 · Stickman Duel</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #1a1d23; font-family: -apple-system, "PingFang SC", sans-serif; color: #e6e6e6; overflow: hidden; }
+  #wrap { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: 12px; }
+  canvas { background: linear-gradient(#3a4a5e 0%, #6b8aa8 70%, #8aa6c4 100%); border: 2px solid #444; border-radius: 8px; box-shadow: 0 8px 32px rgba(0,0,0,0.5); }
+  #hud { font-size: 13px; color: #aaa; display: flex; gap: 32px; }
+  #hud b { color: #fff; }
+  .p1 b { color: #4ea1ff; }
+  .p2 b { color: #ff6b6b; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="cv" width="960" height="560"></canvas>
+  <div id="hud">
+    <span class="p1"><b>玩家 1（蓝）</b>　A / D 移动　W 跳　F 挥剑</span>
+    <span class="p2"><b>玩家 2（红）</b>　← / → 移动　↑ 跳　/ 挥剑</span>
+    <span>R 重开</span>
+  </div>
+</div>
+
+<script>
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const W = cv.width, H = cv.height;
+const GROUND_Y = H - 60;
+
+const GRAVITY = 0.55;
+const MOVE_SPEED = 3.4;
+const JUMP_V = -11;
+const SWING_FRAMES = 18;
+const SWING_DAMAGE = 12;
+const HIT_IFRAMES = 30;
+const KNOCKBACK_X = 7;
+const KNOCKBACK_Y = -4;
+const MAX_HP = 100;
+
+const keys = Object.create(null);
+addEventListener('keydown', e => { keys[e.code] = true; if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Space','Slash'].includes(e.code)) e.preventDefault(); });
+addEventListener('keyup',   e => { keys[e.code] = false; });
+
+class Stickman {
+  constructor(x, color, controls, name) {
+    this.spawnX = x; this.color = color; this.controls = controls; this.name = name;
+    this.reset();
+  }
+  reset() {
+    this.x = this.spawnX; this.y = GROUND_Y;
+    this.vx = 0; this.vy = 0;
+    this.hp = MAX_HP;
+    this.facing = this.spawnX < W/2 ? 1 : -1;
+    this.onGround = true;
+    this.swing = 0;
+    this.swingHit = false;
+    this.iframe = 0;
+    this.walkAnim = 0;
+  }
+  update(opp) {
+    if (this.hp <= 0) {
+      this.vx *= 0.85;
+      this.vy += GRAVITY;
+      this.x += this.vx; this.y += this.vy;
+      if (this.y >= GROUND_Y) { this.y = GROUND_Y; this.vy = 0; }
+      return;
+    }
+    let move = 0;
+    if (keys[this.controls.left])  move -= 1;
+    if (keys[this.controls.right]) move += 1;
+    if (move !== 0 && this.swing === 0) this.facing = move;
+
+    const targetVx = move * MOVE_SPEED;
+    if (this.onGround) this.vx = targetVx;
+    else this.vx = this.vx * 0.9 + targetVx * 0.1;
+
+    if (keys[this.controls.jump] && this.onGround) {
+      this.vy = JUMP_V; this.onGround = false;
+    }
+    if (keys[this.controls.attack] && this.swing === 0 && this.iframe < HIT_IFRAMES - 8) {
+      this.swing = SWING_FRAMES;
+      this.swingHit = false;
+    }
+
+    this.vy += GRAVITY;
+    this.x += this.vx; this.y += this.vy;
+    if (this.y >= GROUND_Y) { this.y = GROUND_Y; this.vy = 0; this.onGround = true; }
+    this.x = Math.max(30, Math.min(W - 30, this.x));
+    this.walkAnim += Math.abs(this.vx) * 0.18;
+
+    if (this.swing > 0) {
+      const phase = SWING_FRAMES - this.swing;
+      if (!this.swingHit && phase >= 4 && phase <= 13 && opp.hp > 0 && opp.iframe === 0) {
+        if (this.swordHits(opp)) {
+          opp.takeHit(this);
+          this.swingHit = true;
+          spawnHitFx(opp.x, opp.y - 40);
+        }
+      }
+      this.swing--;
+    }
+    if (this.iframe > 0) this.iframe--;
+  }
+  swordHits(opp) {
+    const phase = SWING_FRAMES - this.swing;
+    const t = phase / SWING_FRAMES;
+    const armAngle = -Math.PI * 0.75 + t * Math.PI * 1.25;
+    const shoulderY = this.y - 50;
+    const tipDist = 22 + 42;
+    const tipX = this.x + this.facing * Math.cos(armAngle) * tipDist;
+    const tipY = shoulderY + Math.sin(armAngle) * tipDist;
+    const midX = this.x + this.facing * Math.cos(armAngle) * (tipDist * 0.55);
+    const midY = shoulderY + Math.sin(armAngle) * (tipDist * 0.55);
+    return hitsBox(tipX, tipY, opp) || hitsBox(midX, midY, opp);
+  }
+  takeHit(attacker) {
+    this.hp = Math.max(0, this.hp - SWING_DAMAGE);
+    this.iframe = HIT_IFRAMES;
+    this.vx = attacker.facing * KNOCKBACK_X;
+    this.vy = KNOCKBACK_Y;
+    this.onGround = false;
+    shakeFrames = 6;
+  }
+  draw() {
+    const flashing = this.iframe > 0 && (this.iframe >> 1) % 2 === 0;
+    const bodyColor = this.hp <= 0 ? '#666' : (flashing ? '#fff' : this.color);
+
+    const headR = 11;
+    const headY = this.y - 68;
+    const neckY = this.y - 56;
+    const hipY = this.y - 24;
+    const shoulderY = this.y - 50;
+    const feetY = this.y;
+
+    if (this.hp <= 0) {
+      ctx.save();
+      ctx.translate(this.x, this.y - 30);
+      ctx.rotate(this.facing * Math.PI / 2);
+      ctx.translate(-this.x, -(this.y - 30));
+    }
+
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = bodyColor;
+    ctx.lineWidth = 3.5;
+
+    ctx.beginPath();
+    ctx.arc(this.x, headY, headR, 0, Math.PI*2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(this.x, neckY); ctx.lineTo(this.x, hipY); ctx.stroke();
+
+    const walking = Math.abs(this.vx) > 0.5 && this.onGround;
+    const legPhase = walking ? Math.sin(this.walkAnim) : 0;
+    const legSpread = 9;
+    ctx.beginPath();
+    ctx.moveTo(this.x, hipY);
+    ctx.lineTo(this.x + legSpread * (walking ? legPhase : -0.4), feetY);
+    ctx.moveTo(this.x, hipY);
+    ctx.lineTo(this.x + legSpread * (walking ? -legPhase : 0.4), feetY);
+    ctx.stroke();
+
+    const backHandAngle = walking ? Math.PI * 0.5 + Math.sin(this.walkAnim + Math.PI) * 0.3 : Math.PI * 0.55;
+    const bhx = this.x - this.facing * Math.cos(backHandAngle) * 16;
+    const bhy = shoulderY + Math.sin(backHandAngle) * 16;
+    ctx.beginPath();
+    ctx.moveTo(this.x, shoulderY); ctx.lineTo(bhx, bhy); ctx.stroke();
+
+    let armAngle;
+    if (this.swing > 0) {
+      const t = (SWING_FRAMES - this.swing) / SWING_FRAMES;
+      armAngle = -Math.PI * 0.75 + t * Math.PI * 1.25;
+    } else {
+      armAngle = -Math.PI * 0.15 + (walking ? Math.sin(this.walkAnim) * 0.15 : 0);
+    }
+    const handX = this.x + this.facing * Math.cos(armAngle) * 22;
+    const handY = shoulderY + Math.sin(armAngle) * 22;
+    ctx.beginPath();
+    ctx.moveTo(this.x, shoulderY); ctx.lineTo(handX, handY); ctx.stroke();
+
+    const swordLen = 42;
+    const tipX = handX + this.facing * Math.cos(armAngle) * swordLen;
+    const tipY = handY + Math.sin(armAngle) * swordLen;
+
+    if (this.swing > 0) {
+      const t = (SWING_FRAMES - this.swing) / SWING_FRAMES;
+      const trailAlpha = Math.sin(Math.PI * t) * 0.45;
+      ctx.strokeStyle = `rgba(255,255,255,${trailAlpha})`;
+      ctx.lineWidth = 14;
+      ctx.beginPath();
+      ctx.moveTo(handX, handY); ctx.lineTo(tipX, tipY); ctx.stroke();
+    }
+
+    ctx.strokeStyle = '#e5e9f0';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(handX, handY); ctx.lineTo(tipX, tipY); ctx.stroke();
+
+    ctx.strokeStyle = '#8b5a2b';
+    ctx.lineWidth = 5;
+    const guardA = armAngle + Math.PI/2;
+    ctx.beginPath();
+    ctx.moveTo(handX - Math.cos(guardA) * 6, handY - Math.sin(guardA) * 6);
+    ctx.lineTo(handX + Math.cos(guardA) * 6, handY + Math.sin(guardA) * 6);
+    ctx.stroke();
+
+    if (this.hp <= 0) ctx.restore();
+  }
+}
+
+function hitsBox(px, py, opp) {
+  return px > opp.x - 18 && px < opp.x + 18 && py > opp.y - 72 && py < opp.y + 4;
+}
+
+let particles = [];
+function spawnHitFx(x, y) {
+  for (let i = 0; i < 12; i++) {
+    particles.push({
+      x, y,
+      vx: (Math.random() - 0.5) * 7,
+      vy: (Math.random() - 1) * 5,
+      life: 24,
+      r: 2 + Math.random() * 2,
+    });
+  }
+}
+function updateParticles() {
+  for (const p of particles) {
+    p.vy += 0.4;
+    p.x += p.vx; p.y += p.vy;
+    p.life--;
+  }
+  particles = particles.filter(p => p.life > 0);
+}
+function drawParticles() {
+  for (const p of particles) {
+    ctx.fillStyle = `rgba(220,40,40,${p.life / 24})`;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI*2);
+    ctx.fill();
+  }
+}
+
+const p1 = new Stickman(260, '#4ea1ff', { left: 'KeyA',      right: 'KeyD',       jump: 'KeyW',     attack: 'KeyF'  }, '玩家 1');
+const p2 = new Stickman(700, '#ff6b6b', { left: 'ArrowLeft', right: 'ArrowRight', jump: 'ArrowUp',  attack: 'Slash' }, '玩家 2');
+
+let winner = null;
+let shakeFrames = 0;
+
+function drawScene() {
+  let sx = 0, sy = 0;
+  if (shakeFrames > 0) {
+    sx = (Math.random() - 0.5) * 6;
+    sy = (Math.random() - 0.5) * 6;
+    shakeFrames--;
+  }
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  ctx.fillStyle = '#3a2e26';
+  ctx.fillRect(-10, GROUND_Y, W + 20, H - GROUND_Y);
+  ctx.fillStyle = '#5a4636';
+  ctx.fillRect(-10, GROUND_Y, W + 20, 6);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  for (let i = 0; i < 5; i++) {
+    const cx = 120 + i * 200, cy = 110 + (i % 2) * 30;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 28, 0, Math.PI*2);
+    ctx.arc(cx + 30, cy + 6, 22, 0, Math.PI*2);
+    ctx.arc(cx - 26, cy + 8, 20, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  p1.draw(); p2.draw();
+  drawParticles();
+
+  ctx.restore();
+
+  drawHpBar(40, 24, p1, 'left');
+  drawHpBar(W - 40 - 260, 24, p2, 'right');
+
+  if (winner) {
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 48px -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`${winner} 获胜!`, W/2, H/2 - 10);
+    ctx.font = '20px -apple-system, sans-serif';
+    ctx.fillStyle = '#ccc';
+    ctx.fillText('按 R 重新开始', W/2, H/2 + 32);
+  }
+}
+
+function drawHpBar(x, y, p, align) {
+  const w = 260, h = 16;
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+  ctx.fillStyle = '#222';
+  ctx.fillRect(x, y, w, h);
+  const fillW = (p.hp / MAX_HP) * w;
+  ctx.fillStyle = p.color;
+  if (align === 'right') ctx.fillRect(x + w - fillW, y, fillW, h);
+  else ctx.fillRect(x, y, fillW, h);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 13px -apple-system, sans-serif';
+  ctx.textAlign = align === 'right' ? 'right' : 'left';
+  ctx.fillText(`${p.name}  ${p.hp}/${MAX_HP}`, align === 'right' ? x + w : x, y - 6);
+}
+
+function checkWin() {
+  if (winner) return;
+  if (p1.hp <= 0 && p2.hp <= 0) winner = '平局';
+  else if (p1.hp <= 0) winner = p2.name;
+  else if (p2.hp <= 0) winner = p1.name;
+}
+
+function loop() {
+  if (!winner) {
+    p1.update(p2);
+    p2.update(p1);
+    checkWin();
+  } else {
+    p1.update(p2); p2.update(p1);
+    if (keys['KeyR']) {
+      p1.reset(); p2.reset();
+      particles = [];
+      winner = null;
+    }
+  }
+  updateParticles();
+  ctx.clearRect(0, 0, W, H);
+  drawScene();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
